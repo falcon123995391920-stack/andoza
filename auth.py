@@ -75,6 +75,14 @@ def init_db():
               created BIGINT, last_login BIGINT, last_seen BIGINT,
               logins INTEGER DEFAULT 0, downloads INTEGER DEFAULT 0)""", write=True)
         _q("CREATE TABLE IF NOT EXISTS settings (k TEXT PRIMARY KEY, v TEXT)", write=True)
+        _q("CREATE TABLE IF NOT EXISTS subs (email TEXT PRIMARY KEY, plan TEXT, until BIGINT)", write=True)
+        _q("""CREATE TABLE IF NOT EXISTS payments (
+              id TEXT PRIMARY KEY, email TEXT, provider TEXT, plan TEXT, days INTEGER,
+              amount BIGINT, status TEXT, note TEXT, created BIGINT)""", write=True)
+        _q("""CREATE TABLE IF NOT EXISTS requests (
+              id TEXT PRIMARY KEY, email TEXT, plan TEXT, days INTEGER, amount BIGINT,
+              status TEXT, created BIGINT, done BIGINT)""", write=True)
+        _q("CREATE TABLE IF NOT EXISTS usage (email TEXT, day TEXT, n INTEGER DEFAULT 0, PRIMARY KEY (email, day))", write=True)
         _ready = True
 
 
@@ -130,10 +138,12 @@ def _eff_role(u: dict) -> str:
     return "admin" if u.get("role") == "admin" else "user"
 
 
-def _public(u: dict) -> dict:
+def _public(u: dict, subs: dict | None = None) -> dict:
+    until = (subs.get(u["email"], 0) if subs is not None else _sub_until(u["email"]))
     return {"email": u["email"], "name": u.get("name") or "", "picture": u.get("picture") or "",
             "role": _eff_role(u), "approved": bool(u.get("approved")) or _eff_role(u) != "user",
-            "blocked": bool(u.get("blocked"))}
+            "blocked": bool(u.get("blocked")),
+            "pro": until > time.time() or _eff_role(u) != "user", "pro_until": until}
 
 
 def current_user(environ) -> dict | None:
@@ -261,6 +271,178 @@ def count_download(u, n: int = 1):
     _q("UPDATE users SET downloads=downloads+? WHERE email=?", (n, u["email"]), write=True)
 
 
+# ---------------------------------------------------------------- tarif, limit, obuna
+PLANS = {"month": 30, "year": 365}
+
+
+def _sub_until(email: str) -> int:
+    r = _q("SELECT until FROM subs WHERE email=?", (email,), one=True)
+    return int(r["until"] or 0) if r else 0
+
+
+def _today() -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(time.time() + 5 * 3600))   # Toshkent kuni
+
+
+def paywall_on() -> bool:
+    return get_setting("paywall") == "1"
+
+
+def billing_settings() -> dict:
+    return {"paywall": paywall_on(),
+            "free_daily": int(get_setting("free_daily", "3") or 3),
+            "zip_pro": get_setting("zip_pro", "1") == "1",
+            "price_month": int(get_setting("price_month", "0") or 0),
+            "price_year": int(get_setting("price_year", "0") or 0),
+            "pay_note": get_setting("pay_note", ""),
+            "pay_contact": get_setting("pay_contact", "")}
+
+
+def quota_info(u) -> dict:
+    """Foydalanuvchi uchun joriy holat (me javobiga qo'shiladi)."""
+    b = billing_settings()
+    out = {"paywall": b["paywall"], "free_daily": b["free_daily"], "zip_pro": b["zip_pro"],
+           "price_month": b["price_month"], "price_year": b["price_year"],
+           "pay_note": b["pay_note"], "pay_contact": b["pay_contact"], "used": 0}
+    out["pending"] = None
+    if u:
+        r = _q("SELECT n FROM usage WHERE email=? AND day=?", (u["email"], _today()), one=True)
+        out["used"] = int(r["n"]) if r else 0
+        pr = _q("SELECT id,plan,days,amount,created FROM requests WHERE email=? AND status='pending'", (u["email"],), one=True)
+        out["pending"] = pr
+    return out
+
+
+def _is_pro(u) -> bool:
+    return _eff_role(u) != "user" or _sub_until(u["email"]) > time.time()
+
+
+def check_quota(u, n: int = 1, zip_mode: bool = False):
+    """Yuklashdan oldin. Pullik rejim o'chiq bo'lsa — hech narsa cheklanmaydi."""
+    if not paywall_on():
+        return
+    if u is None:
+        raise AuthError("login", 401)          # limitni hisoblash uchun kirish kerak
+    if _is_pro(u):
+        return
+    b = billing_settings()
+    if zip_mode and b["zip_pro"]:
+        raise AuthError("pro", 402)
+    used = quota_info(u)["used"]
+    if used + n > b["free_daily"]:
+        raise AuthError("limit", 402)
+
+
+def record_usage(u, n: int = 1):
+    if u is None:
+        return
+    d = _today()
+    if _q("SELECT n FROM usage WHERE email=? AND day=?", (u["email"], d), one=True):
+        _q("UPDATE usage SET n=n+? WHERE email=? AND day=?", (n, u["email"], d), write=True)
+    else:
+        _q("INSERT INTO usage (email, day, n) VALUES (?,?,?)", (u["email"], d, n), write=True)
+
+
+def grant_sub(actor: dict, email: str, days: int, amount: int = 0, note: str = ""):
+    """Qo'lda obuna berish (yoki days<=0 bo'lsa bekor qilish). Hamma admin qila oladi, hammasi payments'da qayd etiladi."""
+    if _eff_role(actor) != "super":
+        raise AuthError("Obunani faqat super admin beradi", 403)
+    email = (email or "").strip().lower()
+    if not _q("SELECT email FROM users WHERE email=?", (email,), one=True):
+        raise AuthError("Foydalanuvchi topilmadi", 404)
+    now = int(time.time())
+    days = int(days)
+    if days > 3660 or days < -1:
+        raise AuthError("Kun soni noto'g'ri", 400)
+    cur = _sub_until(email)
+    if days <= 0:
+        new = 0
+    else:
+        new = max(now, cur) + days * 86400
+    if _q("SELECT email FROM subs WHERE email=?", (email,), one=True):
+        _q("UPDATE subs SET plan=?, until=? WHERE email=?", ("pro", new, email), write=True)
+    else:
+        _q("INSERT INTO subs (email, plan, until) VALUES (?,?,?)", (email, "pro", new), write=True)
+    _q("INSERT INTO payments (id,email,provider,plan,days,amount,status,note,created) VALUES (?,?,?,?,?,?,?,?,?)",
+       (secrets.token_hex(8), email, "manual", "pro", days, max(0, int(amount or 0)),
+        "paid" if days > 0 else "revoked", f"{actor['email']}: {note}"[:200], now), write=True)
+
+
+def create_request(u: dict, plan: str) -> dict:
+    """Karta orqali to'lov uchun so'rov: har so'rovga takrorlanmas summa (narx + 1..99 so'm)."""
+    if plan not in PLANS:
+        raise AuthError("Tarif noto'g'ri", 400)
+    b = billing_settings()
+    base = b["price_month"] if plan == "month" else b["price_year"]
+    if not base:
+        raise AuthError("Narx hali belgilanmagan", 400)
+    old = _q("SELECT id,plan,days,amount,created FROM requests WHERE email=? AND status='pending'", (u["email"],), one=True)
+    if old and old["plan"] == plan:
+        return old
+    if old:
+        _q("UPDATE requests SET status='cancelled', done=? WHERE id=?", (int(time.time()), old["id"]), write=True)
+    used = {int(r["amount"]) for r in (_q("SELECT amount FROM requests WHERE status='pending'") or [])}
+    free = [k for k in range(1, 100) if base + k not in used]
+    if not free:
+        raise AuthError("Hozir band, birozdan keyin urinib ko'ring", 503)
+    amount = base + secrets.choice(free)
+    rid = secrets.token_hex(6)
+    now = int(time.time())
+    _q("INSERT INTO requests (id,email,plan,days,amount,status,created,done) VALUES (?,?,?,?,?,'pending',?,0)",
+       (rid, u["email"], plan, PLANS[plan], amount, now), write=True)
+    return {"id": rid, "plan": plan, "days": PLANS[plan], "amount": amount, "created": now}
+
+
+def pending_requests() -> list:
+    return _q("""SELECT r.id, r.email, r.plan, r.days, r.amount, r.created, u.name AS name
+                 FROM requests r LEFT JOIN users u ON u.email = r.email
+                 WHERE r.status='pending' ORDER BY r.created""") or []
+
+
+def act_request(actor: dict, rid: str, action: str):
+    if _eff_role(actor) != "super":
+        raise AuthError("Faqat super admin", 403)
+    r = _q("SELECT * FROM requests WHERE id=?", (rid,), one=True)
+    if not r or r["status"] != "pending":
+        raise AuthError("So'rov topilmadi yoki allaqachon ko'rib chiqilgan", 404)
+    if action == "approve":
+        _q("UPDATE requests SET status='approved', done=? WHERE id=? AND status='pending'", (int(time.time()), rid), write=True)
+        grant_sub(actor, r["email"], int(r["days"]), int(r["amount"]), "karta, so'rov " + rid)
+    elif action == "reject":
+        _q("UPDATE requests SET status='rejected', done=? WHERE id=?", (int(time.time()), rid), write=True)
+    else:
+        raise AuthError("Noma'lum amal", 400)
+
+
+def list_payments(limit: int = 100) -> list:
+    return _q("SELECT id,email,provider,plan,days,amount,status,note,created FROM payments ORDER BY created DESC LIMIT ?", (int(limit),)) or []
+
+
+def revenue_stats() -> dict:
+    now = int(time.time())
+    rows = _q("SELECT amount, created FROM payments WHERE status='paid'") or []
+    subs = _q("SELECT until FROM subs") or []
+    return {"pro_now": sum(1 for r in subs if (r["until"] or 0) > now),
+            "paid_total": sum(int(r["amount"] or 0) for r in rows),
+            "paid_30d": sum(int(r["amount"] or 0) for r in rows if now - (r["created"] or 0) < 30 * 86400)}
+
+
+def set_billing(**kw):
+    ints = ("free_daily", "price_month", "price_year")
+    for k in ints:
+        if k in kw:
+            v = int(kw[k])
+            if v < 0 or v > 100000000:
+                raise AuthError("Qiymat noto'g'ri", 400)
+            set_setting(k, v)
+    for k in ("paywall", "zip_pro"):
+        if k in kw:
+            set_setting(k, "1" if kw[k] else "0")
+    for k, mx in (("pay_note", 600), ("pay_contact", 120)):
+        if k in kw:
+            set_setting(k, str(kw[k])[:mx])
+
+
 # ---------------------------------------------------------------- admin
 def list_users(actor: dict) -> dict:
     """Super admin hammani ko'radi; oddiy admin faqat oddiy foydalanuvchilarni (adminlarni emas)."""
@@ -270,9 +452,10 @@ def list_users(actor: dict) -> dict:
     rows = _q("SELECT * FROM users ORDER BY last_seen DESC")
     if not is_super:
         rows = [u for u in rows if _eff_role(u) == "user"]
+    subs = {r["email"]: int(r["until"] or 0) for r in (_q("SELECT email, until FROM subs") or [])}
     users = []
     for u in rows:
-        p = _public(u)
+        p = _public(u, subs)
         p.update({"created": u["created"], "last_login": u["last_login"], "last_seen": u["last_seen"],
                   "logins": u["logins"], "downloads": u["downloads"],
                   "active": bool(u["last_seen"] and now - u["last_seen"] <= ACTIVE_SEC)})
@@ -286,6 +469,9 @@ def list_users(actor: dict) -> dict:
                       "guests": int(get_setting("guest_downloads", "0"))},
             "settings": {"require_approval": get_setting("require_approval") == "1",
                          "require_login": get_setting("require_login") == "1"},
+            "billing": billing_settings(), "revenue": revenue_stats(),
+            "requests": pending_requests() if is_super else [],
+            "payments": list_payments(50) if is_super else [],
             "viewer": "super" if is_super else "admin"}
 
 

@@ -36,6 +36,7 @@ import builder  # noqa: E402
 import auth  # noqa: E402
 import core
 import doclang  # noqa: E402
+import spell  # noqa: E402
 import obj_parser  # noqa: E402
 import webconv as wc  # noqa: E402
 
@@ -260,10 +261,10 @@ def _auth_route(start, environ, method, path):
         return _json(start, {"google_client_id": auth.CLIENT_ID, "dev": auth.DEV, "require_login": auth.get_setting("require_login") == "1"})
     if method == "GET" and path == "/api/me":
         u = auth.current_user(environ)
-        return _json(start, {"user": auth._public(u) if u else None})
+        return _json(start, {"user": auth._public(u) if u else None, "quota": auth.quota_info(u)})
     if method == "GET" and path == "/api/admin/users":
         return _json(start, auth.list_users(auth.require_admin(environ)))
-    if method != "POST" or not path.startswith(("/api/auth/", "/api/admin/", "/api/ping")):
+    if method != "POST" or not path.startswith(("/api/auth/", "/api/admin/", "/api/pay/", "/api/ping")):
         return None
     d = _read_json(environ)
     if path == "/api/auth/google":
@@ -281,16 +282,24 @@ def _auth_route(start, environ, method, path):
         u = auth.require_user(environ, need_ok=False)
         auth.ping(u)
         return _json(start, {"ok": True})
+    if path == "/api/pay/request":
+        u = auth.require_user(environ)
+        return _json(start, {"request": auth.create_request(u, str(d.get("plan", "")))})
     actor = auth.require_admin(environ)
-    if path == "/api/admin/set":
+    if path == "/api/admin/req":
+        auth.act_request(actor, str(d.get("id", "")), str(d.get("action", "")))
+    elif path == "/api/admin/set":
         auth.admin_action(actor, str(d.get("email", "")), str(d.get("action", "")))
     elif path == "/api/admin/add_admin":
         auth.add_admin_by_email(actor, str(d.get("email", "")))
+    elif path == "/api/admin/grant":
+        auth.grant_sub(actor, str(d.get("email", "")), int(d.get("days") or 0), int(d.get("amount") or 0), str(d.get("note", "")))
     elif path == "/api/admin/settings":
         auth.require_super(environ)
         for k in ("require_approval", "require_login"):
             if k in d:
                 auth.set_setting(k, "1" if d.get(k) else "0")
+        auth.set_billing(**{k: d[k] for k in ("paywall", "zip_pro", "free_daily", "price_month", "price_year", "pay_note", "pay_contact") if k in d})
     else:
         return None
     return _json(start, auth.list_users(actor))
@@ -326,12 +335,17 @@ def application(environ, start_response):
             if path.startswith("/static/"):
                 return _static(start_response, path[len("/static/"):])
             return _json(start_response, {"error": "Topilmadi"}, 404)
-        if method == "POST" and (path in ROUTES_JSON or path in ("/api/build", "/api/zip")):
+        if method == "POST" and (path in ROUTES_JSON or path in ("/api/build", "/api/zip", "/api/spell")):
             data = _read_json(environ)
             user = auth.optional_user(environ) if path in ("/api/build", "/api/zip", "/api/convert") else None
+            if path == "/api/spell":
+                fixed, ch, n = spell.autofix(data.get("person") or {})
+                return _json(start_response, {"person": fixed, "changes": [{"a": a, "b": b} for a, b in ch[:60]], "fields": n})
             if path == "/api/build":
+                auth.check_quota(user, 1)
                 blob, fname, nwarn = api_build(data)
                 auth.count_download(user)
+                auth.record_usage(user, 1)
                 start_response("200 OK", [
                     ("Content-Type", DOCX_MIME), ("Content-Length", str(len(blob))),
                     ("Content-Disposition", f"attachment; filename*=UTF-8''{quote(fname)}"),
@@ -339,8 +353,11 @@ def application(environ, start_response):
                     ("Access-Control-Expose-Headers", "X-Filename, X-Warnings")] + SEC)
                 return [blob]
             if path == "/api/zip":
+                nz = max(1, len(data.get("items") or []))
+                auth.check_quota(user, nz, zip_mode=True)
                 blob = api_zip(data)
-                auth.count_download(user, max(1, len(data.get("items") or [])))
+                auth.count_download(user, nz)
+                auth.record_usage(user, nz)
                 start_response("200 OK", [("Content-Type", "application/zip"),
                                           ("Content-Length", str(len(blob))),
                                           ("Content-Disposition", "attachment; filename=obyektivkalar.zip")] + SEC)
@@ -348,7 +365,7 @@ def application(environ, start_response):
             return _json(start_response, ROUTES_JSON[path](data))
         return _json(start_response, {"error": "Topilmadi"}, 404)
     except auth.AuthError as e:
-        return _json(start_response, {"error": str(e), "auth": str(e) if str(e) in ("login", "blocked", "pending", "forbidden") else ""}, e.code)
+        return _json(start_response, {"error": str(e), "auth": str(e) if str(e) in ("login", "blocked", "pending", "forbidden", "pro", "limit") else ""}, e.code)
     except ApiError as e:
         return _json(start_response, {"error": str(e)}, e.code)
     except json.JSONDecodeError:

@@ -258,10 +258,11 @@ async function api(path, body) {
   let r;
   try { r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
   catch (e) { throw new Error(L("e_net")); }
-  if ((r.status === 401 || r.status === 403) && typeof handleAuthFail === "function") {
+  if ((r.status === 401 || r.status === 402 || r.status === 403) && typeof handleAuthFail === "function") {
     if (await handleAuthFail(r)) return api(path, body);
   }
   if (r.status === 401) throw new Error(L("e_auth"));
+  if (r.ok && DOC_PATHS.includes(path) && typeof loadMe === "function") loadMe();   // kunlik limit ko'rsatkichi yangilansin
   if (!r.ok) { let m = L("e_gen", { code: r.status }); try { m = (await r.json()).error || m; } catch (e) {} throw new Error(m); }
   return r;
 }
@@ -399,6 +400,22 @@ async function loadParsed(body) {
 }
 async function editFile(f) { if (f) loadParsed({ filename: f.name, data: await readAsDataURL(f) }); }
 
+/* ---------------- imlo ---------------- */
+async function spellFix() {
+  const out = $("#spell-out"), btn = $("#spell"); btn.disabled = true;
+  try {
+    const j = await (await api("/api/spell", { person: collect() })).json();
+    out.classList.remove("hidden"); out.replaceChildren();
+    if (!j.fields) { out.append(h("p", { class: "ok", text: L("sp_none") })); }
+    else {
+      fill(j.person); dirtyFlag = true;
+      out.append(h("p", { class: "ok", text: L("sp_done", { n: j.fields }) }),
+        ...j.changes.map(c => h("div", { class: "chg" }, h("s", { text: c.a }), " → ", h("b", { text: c.b }))));
+      if (typeof runCheck === "function") runCheck();
+    }
+  } catch (e) { toast(e.message, 5000); }
+  btn.disabled = false;
+}
 /* ---------------- ommaviy ---------------- */
 let bFiles = [], bItems = [];
 function bSet(list) {
@@ -470,6 +487,7 @@ function init() {
   $("#rel-quick").append(...RELS.map(r => h("button", { class: "btn small", type: "button", onclick: () => {
     const c = relCard({ relation: r }); $("input.fio", c).focus(); changed(); } }, "+ ", sp("rel_" + r))));
   $("#dots").append(...Array.from({ length: STEPS }, () => h("i")));
+  $("#spell").addEventListener("click", spellFix);
   $$("[data-add]").forEach(b => b.addEventListener("click", () => {
     const k = b.dataset.add;
     if (k === "grad") $(".y", ynRow($("#grad-rows"), {}, "ph_inst")).focus();
