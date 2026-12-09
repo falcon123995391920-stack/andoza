@@ -15,6 +15,7 @@ import binascii
 import hmac
 import io
 import json
+import urllib.parse
 import mimetypes
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 import os
@@ -252,7 +253,13 @@ def _read_json(environ) -> dict:
     n = int(environ.get("CONTENT_LENGTH") or 0)
     if n > MAX_BODY:
         raise ApiError("Fayl juda katta", 413)
-    return json.loads(environ["wsgi.input"].read(n) or b"{}")
+    raw = environ["wsgi.input"].read(n) or b"{}"
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        if "x-www-form-urlencoded" in (environ.get("CONTENT_TYPE") or ""):      # ba'zi SMS-forwarder ilovalar shunday yuboradi
+            return {k: v[0] for k, v in urllib.parse.parse_qs(raw.decode("utf-8", "replace")).items()}
+        raise
 
 
 def _auth_route(start, environ, method, path):
@@ -282,6 +289,12 @@ def _auth_route(start, environ, method, path):
         u = auth.require_user(environ, need_ok=False)
         auth.ping(u)
         return _json(start, {"ok": True})
+    if path == "/api/pay/sms":
+        qs = urllib.parse.parse_qs(environ.get("QUERY_STRING", ""))
+        key = (qs.get("key") or [""])[0] or environ.get("HTTP_X_KEY", "")
+        txt = d.get("text") or d.get("message") or d.get("body") or d.get("msg") or ""
+        frm = d.get("from") or d.get("sender") or d.get("number") or ""
+        return _json(start, auth.handle_sms(str(key), str(txt), str(frm)))
     if path == "/api/pay/request":
         u = auth.require_user(environ)
         return _json(start, {"request": auth.create_request(u, str(d.get("plan", "")))})
@@ -299,7 +312,7 @@ def _auth_route(start, environ, method, path):
         for k in ("require_approval", "require_login"):
             if k in d:
                 auth.set_setting(k, "1" if d.get(k) else "0")
-        auth.set_billing(**{k: d[k] for k in ("paywall", "zip_pro", "free_daily", "price_month", "price_year", "pay_note", "pay_contact") if k in d})
+        auth.set_billing(**{k: d[k] for k in ("paywall", "zip_pro", "free_daily", "price_month", "price_year", "pay_note", "pay_contact", "pay_card", "sms_reset") if k in d})
     else:
         return None
     return _json(start, auth.list_users(actor))
@@ -339,8 +352,13 @@ def application(environ, start_response):
             data = _read_json(environ)
             user = auth.optional_user(environ) if path in ("/api/build", "/api/zip", "/api/convert") else None
             if path == "/api/spell":
-                fixed, ch, n = spell.autofix(data.get("person") or {})
-                return _json(start_response, {"person": fixed, "changes": [{"a": a, "b": b} for a, b in ch[:60]], "fields": n})
+                if data.get("apply"):
+                    pairs = [(str(x.get("a", "")), str(x.get("b", ""))) for x in data["apply"][:20] if isinstance(x, dict)]
+                    fixed, n = spell.apply_words(data.get("person") or {}, pairs)
+                    return _json(start_response, {"person": fixed, "changes": [], "fields": n, "sugg": []})
+                fixed, ch, n, sg = spell.autofix(data.get("person") or {})
+                return _json(start_response, {"person": fixed, "changes": [{"a": a, "b": b} for a, b in ch[:60]], "fields": n,
+                                              "sugg": [{"a": a, "b": b} for a, b in sg]})
             if path == "/api/build":
                 auth.check_quota(user, 1)
                 blob, fname, nwarn = api_build(data)

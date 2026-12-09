@@ -1,0 +1,8 @@
+# Mahalliy baza va kesh fayllari git'ga tushmasin (ichida foydalanuvchi ma'lumotlari bo'lishi mumkin)
+*.sqlite3
+*.db
+__pycache__/
+*.pyc
+.env
+*.rar
+*.zip

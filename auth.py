@@ -9,6 +9,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 import os
 import secrets
 import sqlite3
@@ -82,6 +83,8 @@ def init_db():
         _q("""CREATE TABLE IF NOT EXISTS requests (
               id TEXT PRIMARY KEY, email TEXT, plan TEXT, days INTEGER, amount BIGINT,
               status TEXT, created BIGINT, done BIGINT)""", write=True)
+        _q("""CREATE TABLE IF NOT EXISTS sms_log (
+              id TEXT PRIMARY KEY, created BIGINT, sender TEXT, text TEXT, status TEXT, email TEXT, digest TEXT)""", write=True)
         _q("CREATE TABLE IF NOT EXISTS usage (email TEXT, day TEXT, n INTEGER DEFAULT 0, PRIMARY KEY (email, day))", write=True)
         _ready = True
 
@@ -295,6 +298,7 @@ def billing_settings() -> dict:
             "price_month": int(get_setting("price_month", "0") or 0),
             "price_year": int(get_setting("price_year", "0") or 0),
             "pay_note": get_setting("pay_note", ""),
+            "pay_card": get_setting("pay_card", ""),
             "pay_contact": get_setting("pay_contact", "")}
 
 
@@ -303,7 +307,7 @@ def quota_info(u) -> dict:
     b = billing_settings()
     out = {"paywall": b["paywall"], "free_daily": b["free_daily"], "zip_pro": b["zip_pro"],
            "price_month": b["price_month"], "price_year": b["price_year"],
-           "pay_note": b["pay_note"], "pay_contact": b["pay_contact"], "used": 0}
+           "pay_note": b["pay_note"], "pay_card": b["pay_card"], "pay_contact": b["pay_contact"], "used": 0}
     out["pending"] = None
     if u:
         r = _q("SELECT n FROM usage WHERE email=? AND day=?", (u["email"], _today()), one=True)
@@ -347,6 +351,10 @@ def grant_sub(actor: dict, email: str, days: int, amount: int = 0, note: str = "
     """Qo'lda obuna berish (yoki days<=0 bo'lsa bekor qilish). Hamma admin qila oladi, hammasi payments'da qayd etiladi."""
     if _eff_role(actor) != "super":
         raise AuthError("Obunani faqat super admin beradi", 403)
+    _grant(actor["email"], email, days, amount, note)
+
+
+def _grant(by: str, email: str, days: int, amount: int = 0, note: str = ""):
     email = (email or "").strip().lower()
     if not _q("SELECT email FROM users WHERE email=?", (email,), one=True):
         raise AuthError("Foydalanuvchi topilmadi", 404)
@@ -365,7 +373,7 @@ def grant_sub(actor: dict, email: str, days: int, amount: int = 0, note: str = "
         _q("INSERT INTO subs (email, plan, until) VALUES (?,?,?)", (email, "pro", new), write=True)
     _q("INSERT INTO payments (id,email,provider,plan,days,amount,status,note,created) VALUES (?,?,?,?,?,?,?,?,?)",
        (secrets.token_hex(8), email, "manual", "pro", days, max(0, int(amount or 0)),
-        "paid" if days > 0 else "revoked", f"{actor['email']}: {note}"[:200], now), write=True)
+        "paid" if days > 0 else "revoked", f"{by}: {note}"[:200], now), write=True)
 
 
 def create_request(u: dict, plan: str) -> dict:
@@ -414,6 +422,80 @@ def act_request(actor: dict, rid: str, action: str):
         raise AuthError("Noma'lum amal", 400)
 
 
+# ---------------------------------------------------------------- SMS orqali avto-tasdiq
+_IN_WORDS = ("+", "kirim", "tushdi", "tushum", "o'tkazma", "otkazma", "o‘tkazma", "o`tkazma", "popolnen", "пополнен",
+             "перевод", "поступлен", "зачислен", "kelib tushdi", "credit", "received", "p2p", "пополн")
+_OUT_WORDS = ("spisanie", "списание", "chiqim", "to'lov amalga", "oplata", "оплата", "pokupka", "покупка", "debit", "yechildi", "снятие", "withdraw")
+
+
+def sms_key(create: bool = True) -> str:
+    k = get_setting("sms_key", "")
+    if not k and create:
+        k = secrets.token_urlsafe(24)
+        set_setting("sms_key", k)
+    return k
+
+
+def sms_key_reset() -> str:
+    k = secrets.token_urlsafe(24)
+    set_setting("sms_key", k)
+    return k
+
+
+def _amounts_in(text: str) -> set:
+    """Matndagi barcha summa ko'rinishidagi sonlar (49 077 / 49,077.00 / 49077)."""
+    out = set()
+    for m in re.finditer(r"(?<![\d.,])(\d{1,3}(?:[ \u00a0\u202f,.]\d{3})+|\d+)(?:[.,]\d{1,2})?(?![\d])", text or ""):
+        raw = re.sub(r"[ \u00a0\u202f,.]", "", m.group(1))
+        if raw.isdigit() and 1000 <= int(raw) <= 100000000:
+            out.add(int(raw))
+    return out
+
+
+def _log_sms(sender, text, status, email="", digest=""):
+    _q("INSERT INTO sms_log (id,created,sender,text,status,email,digest) VALUES (?,?,?,?,?,?,?)",
+       (secrets.token_hex(6), int(time.time()), (sender or "")[:40], (text or "")[:300], status, email, digest), write=True)
+    old = _q("SELECT id FROM sms_log ORDER BY created DESC") or []
+    for r in old[60:]:
+        _q("DELETE FROM sms_log WHERE id=?", (r["id"],), write=True)
+
+
+def handle_sms(key: str, text: str, sender: str = "") -> dict:
+    """Telefon (SMS-forwarder) yuboradi. Faqat kalit to'g'ri bo'lsa. Yagona mos so'rov bo'lsa avtomatik tasdiqlanadi."""
+    real = sms_key(create=False)
+    if not real or not key or not hmac.compare_digest(key, real):
+        raise AuthError("forbidden", 403)
+    text = (text or "").strip()
+    if not text:
+        return {"status": "empty"}
+    dig = hashlib.sha256(text.encode()).hexdigest()[:16]
+    now = int(time.time())
+    if _q("SELECT id FROM sms_log WHERE digest=? AND created>?", (dig, now - 600), one=True):
+        return {"status": "duplicate"}                      # ilova ikki marta yuborgan bo'lishi mumkin
+    low = text.lower()
+    if any(w in low for w in _OUT_WORDS) and not any(w in low for w in ("kirim", "tushdi", "popolnen", "пополнен", "поступлен", "перевод на карту")):
+        _log_sms(sender, text, "outgoing", digest=dig)
+        return {"status": "outgoing"}
+    if not any(w in low for w in _IN_WORDS):
+        _log_sms(sender, text, "unrecognized", digest=dig)
+        return {"status": "unrecognized"}
+    nums = _amounts_in(text)
+    pend = _q("SELECT * FROM requests WHERE status='pending' AND created>?", (now - 72 * 3600,)) or []
+    hit = [r for r in pend if int(r["amount"]) in nums]
+    if len(hit) != 1:
+        _log_sms(sender, text, "nomatch" if not hit else "multi", digest=dig)
+        return {"status": "nomatch" if not hit else "multi"}
+    r = hit[0]
+    _q("UPDATE requests SET status='approved', done=? WHERE id=? AND status='pending'", (now, r["id"]), write=True)
+    _grant("sms-avto", r["email"], int(r["days"]), int(r["amount"]), "SMS, so'rov " + r["id"])
+    _log_sms(sender, text, "auto", r["email"], dig)
+    return {"status": "auto"}
+
+
+def sms_log_list(limit: int = 30) -> list:
+    return _q("SELECT created, sender, text, status, email FROM sms_log ORDER BY created DESC LIMIT ?", (int(limit),)) or []
+
+
 def list_payments(limit: int = 100) -> list:
     return _q("SELECT id,email,provider,plan,days,amount,status,note,created FROM payments ORDER BY created DESC LIMIT ?", (int(limit),)) or []
 
@@ -428,6 +510,8 @@ def revenue_stats() -> dict:
 
 
 def set_billing(**kw):
+    if kw.get("sms_reset"):
+        sms_key_reset()
     ints = ("free_daily", "price_month", "price_year")
     for k in ints:
         if k in kw:
@@ -438,6 +522,8 @@ def set_billing(**kw):
     for k in ("paywall", "zip_pro"):
         if k in kw:
             set_setting(k, "1" if kw[k] else "0")
+    if "pay_card" in kw:
+        set_setting("pay_card", re.sub(r"[^0-9 ]", "", str(kw["pay_card"]))[:25].strip())
     for k, mx in (("pay_note", 600), ("pay_contact", 120)):
         if k in kw:
             set_setting(k, str(kw[k])[:mx])
@@ -471,6 +557,7 @@ def list_users(actor: dict) -> dict:
                          "require_login": get_setting("require_login") == "1"},
             "billing": billing_settings(), "revenue": revenue_stats(),
             "requests": pending_requests() if is_super else [],
+            "sms": ({"key": sms_key(), "log": sms_log_list()} if is_super else None),
             "payments": list_payments(50) if is_super else [],
             "viewer": "super" if is_super else "admin"}
 

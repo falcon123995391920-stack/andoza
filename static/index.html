@@ -58,7 +58,7 @@
   </div>
 
   <footer class="l-foot">
-    <a class="author" href="https://t.me/AndozaUzBot" target="_blank" rel="noopener noreferrer">
+    <a class="author" href="https://t.me/uzb_coder_dev_bot" target="_blank" rel="noopener noreferrer">
       <img src="/static/muallif.jpg" alt="" width="60" height="60">
       <div><b data-i18n="author"></b><span data-i18n="author_role"></span></div>
       <svg class="tg" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#2AABEE"/><path fill="#fff" d="M17.9 7.1 5.6 11.8c-.8.3-.8.8-.1 1l3.1 1 1.2 3.7c.1.4.3.5.6.5s.4-.1.6-.3l1.7-1.6 3.4 2.5c.6.3 1 .2 1.2-.6l2-9.5c.2-.9-.3-1.3-1.1-.9zm-7.2 6.4 6.3-4c.3-.2.6-.1.4.1l-5.2 4.8-.2 2.2z"/></svg>
@@ -256,6 +256,7 @@
         <label class="fld"><span data-i18n="bill_free"></span><input id="bl-free" type="number" min="0" inputmode="numeric"></label>
         <label class="fld"><span data-i18n="bill_pm"></span><input id="bl-pm" type="number" min="0" inputmode="numeric"></label>
         <label class="fld"><span data-i18n="bill_py"></span><input id="bl-py" type="number" min="0" inputmode="numeric"></label>
+        <label class="fld"><span data-i18n="bill_card"></span><input id="bl-card" type="text" inputmode="numeric" maxlength="25" autocomplete="off"></label>
         <label class="fld"><span data-i18n="bill_contact"></span><input id="bl-contact" type="url" maxlength="120"></label>
         <label class="fld wide"><span data-i18n="bill_note"></span><textarea id="bl-note" rows="3" maxlength="600"></textarea></label>
       </div>
@@ -263,6 +264,7 @@
     </div>
     <div class="panel hidden" id="ad-rq"></div>
     <div class="panel" id="ad-list"></div>
+    <div class="panel hidden" id="ad-sms"></div>
     <div class="panel hidden" id="ad-pay"></div>
   </main>
 </div>
@@ -292,7 +294,9 @@
     <p class="hint" id="pro-why"></p>
     <p class="hint" data-i18n="pro_sub"></p>
     <div id="pro-prices" class="pro-prices"></div>
+    <div id="pro-card" class="pro-card hidden"></div>
     <p id="pro-note" class="pro-note"></p>
+    <div id="pro-apps" class="pro-apps hidden"></div>
     <p id="pro-wait" class="hint pro-wait"></p>
     <button id="pro-other" class="btn small hidden" type="button" data-i18n="pr_other"></button>
     <a id="pro-contact" class="btn" target="_blank" rel="noopener" href="#"></a>

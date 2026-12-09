@@ -1,0 +1,55 @@
+BANK SMS ORQALI AVTOMATIK TO'LOV TASDIG'I (Android)
+====================================================
+
+Qanday ishlaydi
+  Kartangizga pul tushganda bank telefoningizga SMS yuboradi.
+  Telefondagi "SMS yo'naltirish" ilovasi shu SMS'ni saytga yuboradi.
+  Sayt summani o'qiydi, mos to'lov so'rovini topadi va Pro'ni o'zi ochadi.
+
+1) Saytda manzilni oling
+  - #super sahifasini oching -> "Avtomatik tasdiq (bank SMS orqali)" bo'limi.
+  - Uzun manzil turibdi: https://obyektivka24.uz/api/pay/sms?key=...
+  - "Nusxalash" ni bosing. Bu manzil PAROL hisoblanadi, hech kimga bermang.
+    Sizib ketsa: "Kalitni yangilash" ni bosing (eski manzil o'chadi).
+
+2) Telefonga ilova o'rnating
+  - Play Market'dan "SMS Forwarder" turidagi ilova (webhook/HTTP POST yubora oladigani).
+  - Ilovaga SMS o'qish ruxsatini bering va uni batareya tejash (optimizatsiya)dan chiqaring,
+    aks holda telefon ilovani o'chirib qo'yadi.
+
+3) Ilovada qoida (filtr) yarating
+  - Qaysi SMS: faqat bank yuboruvchisidan (masalan Humo / Uzcard / bankingiz nomi).
+  - Qayerga: Webhook / HTTP POST -> 1-qadamdagi manzil.
+  - Ma'lumot (JSON) shu ko'rinishda bo'lsin:
+        {"text": "%text%", "from": "%from%"}
+    (ilovada SMS matni va yuboruvchi uchun o'zining belgilari bo'ladi, shularni qo'ying.)
+  - Content-Type: application/json
+
+4) Sinab ko'ring
+  - Saytda o'zingizga boshqa akkauntdan Pro so'rovi yarating (masalan 49 037 so'm).
+  - Boshqa kartadan o'z kartangizga shu summani o'tkazing.
+  - 1 daqiqada: so'rov "avto-tasdiqlandi" bo'lib, Pro ochiladi.
+  - Admin panelda "Oxirgi SMS xabarlar" da kelgan SMS'lar va natijasi ko'rinadi.
+
+Xavfsizlik va cheklovlar
+  - Faqat kalit to'g'ri bo'lsa SMS qabul qilinadi.
+  - Faqat KIRIM SMS'lari hisobga olinadi (chiqim va faqat balans ko'rsatilgan SMS e'tiborsiz).
+  - Summa so'rovlardan aniq bittasiga mos kelsagina avtomatik tasdiqlanadi;
+    mos kelmasa yoki bir nechta bo'lsa - tasdiqlanmaydi, qo'lda ("To'lov so'rovlari") tasdiqlaysiz.
+  - Telefon yoqilgan, internetda va ilova ishlab turishi kerak. Telefon o'chiq bo'lsa
+    SMS keyin yetib kelganda tasdiq kechikadi (so'rovlar 72 soat amal qiladi).
+  - Banklar SMS matnini o'zgartirishi mumkin. Agar yangi ko'rinishdagi SMS tanilmasa,
+    admin paneldagi SMS ro'yxatida "kirim emas (e'tiborsiz)" deb chiqadi, shunda menga
+    shu SMS matnini (karta raqami va qoldiqni o'chirib) yuboring, moslab beraman.
+  - Bu usul vaqtinchalik ko'prik. YaTT ochilib Click/Payme ulangach, to'liq rasmiy
+    avtomatik tizimga o'tamiz.
+
+IPHONE (agar SMS qabul qiladigan telefoningiz iPhone bo'lsa)
+  iPhone'da SMS'ni boshqa ilova o'qiy olmaydi, shuning uchun "Buyruqlar" (Shortcuts) ilovasi ishlatiladi:
+  - Buyruqlar -> Avtomatlashtirish -> Yangi -> "Xabar" (Message).
+  - "Xabar matni" ga bankning so'zini kiriting (masalan "UZS"), yuboruvchini bank nomiga qo'ying.
+  - "Darhol ishga tushirish" (Run Immediately) ni tanlang.
+  - Harakat: "URL mazmunini olish" (Get Contents of URL): URL = saytdagi manzil,
+    Usul = POST, so'rov matni = JSON: text = "Xabar matni" (Shortcut Input), from = "Yuboruvchi".
+  - Bu usul Android'dagidan kamroq ishonchli (iOS ba'zan ishga tushirishni so'raydi yoki o'tkazib yuboradi).
+    Eng ishonchli yo'l - SMS'ni Android telefonga (eski/zaxira telefon ham bo'ladi) qabul qilish.

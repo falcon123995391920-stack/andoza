@@ -401,20 +401,48 @@ async function loadParsed(body) {
 async function editFile(f) { if (f) loadParsed({ filename: f.name, data: await readAsDataURL(f) }); }
 
 /* ---------------- imlo ---------------- */
-async function spellFix() {
+let spellBackup = null;
+async function spellFix(keepBackup) {
   const out = $("#spell-out"), btn = $("#spell"); btn.disabled = true;
   try {
-    const j = await (await api("/api/spell", { person: collect() })).json();
+    const before = collect();
+    const j = await (await api("/api/spell", { person: before })).json();
     out.classList.remove("hidden"); out.replaceChildren();
-    if (!j.fields) { out.append(h("p", { class: "ok", text: L("sp_none") })); }
-    else {
+    const sugg = j.sugg || [];
+    const applied = keepBackup && spellBackup && !j.fields;      // takliflar qo'llangan, boshqa avtomatik tuzatish yo'q
+    if (applied) out.append(h("div", { class: "sp-head" }, h("p", { class: "ok", text: L("sp_applied") }),
+      h("button", { class: "btn small", type: "button", onclick: spellUndo }, "↩ " + L("sp_undo"))));
+    else if (!j.fields && !sugg.length) { out.append(h("p", { class: "ok", text: L("sp_none") })); }
+    if (j.fields) {
+      if (!keepBackup || !spellBackup) spellBackup = before;
       fill(j.person); dirtyFlag = true;
-      out.append(h("p", { class: "ok", text: L("sp_done", { n: j.fields }) }),
+      out.append(h("div", { class: "sp-head" }, h("p", { class: "ok", text: L("sp_done", { n: j.fields }) }),
+        h("button", { class: "btn small", type: "button", onclick: spellUndo }, "↩ " + L("sp_undo"))),
         ...j.changes.map(c => h("div", { class: "chg" }, h("s", { text: c.a }), " → ", h("b", { text: c.b }))));
       if (typeof runCheck === "function") runCheck();
     }
+    if (sugg.length) {
+      out.append(h("div", { class: "sp-head" }, h("p", { class: "sp-sub", text: L("sp_sugg") }),
+        sugg.length > 1 ? h("button", { class: "btn small", type: "button", onclick: () => spellApply(sugg) }, L("sp_apply_all")) : null),
+        ...sugg.map(c => h("div", { class: "chg sg" }, h("s", { text: c.a }), " → ", h("b", { text: c.b }),
+          h("button", { class: "btn small", type: "button", onclick: () => spellApply([c]) }, L("sp_apply")))));
+    }
   } catch (e) { toast(e.message, 5000); }
   btn.disabled = false;
+}
+async function spellApply(list) {
+  try {
+    const before = collect(); if (!spellBackup) spellBackup = before;
+    const j = await (await api("/api/spell", { person: before, apply: list })).json();
+    fill(j.person); dirtyFlag = true; toast(L("sp_applied"));
+    await spellFix(true);
+  } catch (e) { toast(e.message, 5000); }
+}
+function spellUndo() {
+  if (!spellBackup) return;
+  fill(spellBackup); spellBackup = null; dirtyFlag = true;
+  $("#spell-out").replaceChildren(h("p", { class: "ok", text: L("sp_undone") }));
+  if (typeof runCheck === "function") runCheck();
 }
 /* ---------------- ommaviy ---------------- */
 let bFiles = [], bItems = [];
@@ -487,7 +515,7 @@ function init() {
   $("#rel-quick").append(...RELS.map(r => h("button", { class: "btn small", type: "button", onclick: () => {
     const c = relCard({ relation: r }); $("input.fio", c).focus(); changed(); } }, "+ ", sp("rel_" + r))));
   $("#dots").append(...Array.from({ length: STEPS }, () => h("i")));
-  $("#spell").addEventListener("click", spellFix);
+  $("#spell").addEventListener("click", () => { spellBackup = null; spellFix(); });
   $$("[data-add]").forEach(b => b.addEventListener("click", () => {
     const k = b.dataset.add;
     if (k === "grad") $(".y", ynRow($("#grad-rows"), {}, "ph_inst")).focus();

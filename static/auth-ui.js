@@ -31,12 +31,12 @@ function renderUser() {
     slot.append(btn, menu);
   });
 }
-function fmtDate(ts) { const d = new Date(ts * 1000), z = n => String(n).padStart(2, "0"); return z(d.getDate()) + "." + z(d.getMonth() + 1) + "." + d.getFullYear(); }
+function fmtTs(ts) { const d = new Date(ts * 1000), z = n => String(n).padStart(2, "0"); return z(d.getDate()) + "." + z(d.getMonth() + 1) + "." + d.getFullYear(); }
 function money(n) { return Number(n || 0).toLocaleString("ru-RU").replace(/\u00a0/g, " "); }
 function proLine() {
   if (!ME) return null;
   if (ME.role !== "user") return h("small", { class: "rolechip pro", text: L("pro_forever") });
-  if (ME.pro) return h("small", { class: "rolechip pro", text: L("pro_until", { d: fmtDate(ME.pro_until) }) });
+  if (ME.pro) return h("small", { class: "rolechip pro", text: L("pro_until", { d: fmtTs(ME.pro_until) }) });
   if (QUOTA && QUOTA.paywall) return h("small", { class: "ubtn-pro", text: L("pro_used", { u: QUOTA.used, l: QUOTA.free_daily }) });
   return null;
 }
@@ -53,8 +53,17 @@ function showPro(whyKey) {
   if (pend) {
     box.replaceChildren(h("div", { class: "pp wide" }, h("span", { text: L("pr_amount") }), h("b", { text: money(q.pending.amount) + " " + L("pro_sum") }),
       h("span", { text: L(q.pending.plan === "year" ? "pro_year" : "pro_month") })));
-    $("#pro-note").textContent = q.pay_note || L("pro_none");
+    $("#pro-note").textContent = q.pay_note || (q.pay_card ? "" : L("pro_none"));
     $("#pro-wait").textContent = L("pr_exact") + "\n" + L("pr_wait");
+    const card = $("#pro-card"), apps = $("#pro-apps");
+    card.classList.toggle("hidden", !q.pay_card); apps.classList.toggle("hidden", !q.pay_card);
+    if (q.pay_card) {
+      card.replaceChildren(h("div", {}, h("small", { text: L("pr_card") }), h("b", { text: q.pay_card })),
+        h("button", { class: "btn small", type: "button", onclick: () => copyText(q.pay_card) }, L("pr_copy")));
+      const APPS = [["Click", "https://click.uz/"], ["Payme", "https://payme.uz/"], ["Uzum", "https://uzumbank.uz/"]];
+      apps.replaceChildren(h("p", { text: L("pr_apps") }), ...APPS.map(([n, u]) =>
+        h("a", { class: "appb", href: u, target: "_blank", rel: "noopener", onclick: () => { copyText(q.pay_card, true); toast(L("pr_app_toast", { a: money(q.pending.amount) })); } }, n)));
+    }
     $("#pro-other").classList.remove("hidden");
     clearInterval(proPoll);
     proPoll = setInterval(async () => { await loadMe(); if (ME && ME.pro) { closePro(); toast(L("pr_done")); } }, 15000);
@@ -66,6 +75,7 @@ function showPro(whyKey) {
     if (q.price_year) prices.push(mk("year", "pro_year", q.price_year));
     box.replaceChildren(...prices);
     $("#pro-note").textContent = prices.length ? "" : L("pro_none");
+    $("#pro-card").classList.add("hidden"); $("#pro-apps").classList.add("hidden");
     $("#pro-wait").textContent = prices.length ? L("pr_choose") : "";
     $("#pro-other").classList.add("hidden");
     clearInterval(proPoll);
@@ -74,6 +84,11 @@ function showPro(whyKey) {
   a.classList.toggle("hidden", !ok);
   if (ok) { a.href = q.pay_contact; a.textContent = L("pro_contact"); }
   $("#pro").classList.remove("hidden");
+}
+async function copyText(t, quiet) {
+  try { await navigator.clipboard.writeText(t); }
+  catch (e) { const i = h("input", { value: t }); document.body.append(i); i.select(); try { document.execCommand("copy"); } catch (e2) {} i.remove(); }
+  if (!quiet) toast(L("pr_copied"));
 }
 async function pickPlan(plan) {
   try { const j = await postJSON("/api/pay/request", { plan }); QUOTA = Object.assign({}, QUOTA, { pending: j.request }); proPick = false; showPro(""); }
@@ -194,7 +209,7 @@ function drawAdmin() {
     stat("ad_dl", S.downloads), stat("ad_guests", S.guests), stat("ad_pending", S.pending, S.pending ? "warnc" : ""), stat("ad_blocked", S.blocked),
     ...(sup && (d.requests || []).length ? [stat("ad_preq", d.requests.length, "warnc")] : []),
     ...(sup ? [stat("ad_pro_now", d.revenue.pro_now, "live"), stat("ad_rev30", money(d.revenue.paid_30d)), stat("ad_revtot", money(d.revenue.paid_total))] : []));
-  drawBilling(d, sup); drawRequests(d, sup);
+  drawBilling(d, sup); drawRequests(d, sup); drawSms(d, sup);
   $("#ad-appr").checked = d.settings.require_approval;
   $("#ad-req").checked = d.settings.require_login;
   $("#ad-addbox").classList.toggle("hidden", !sup);
@@ -214,13 +229,29 @@ function drawAdmin() {
       h("div", { class: "meta" },
         h("span", { class: "dot2" + (u.active ? " on" : "") }), h("span", { text: ago(u.last_seen) }),
         h("span", { class: "rolechip", text: L("r_" + u.role) }),
-        u.role === "user" && u.pro ? h("span", { class: "rolechip pro", title: fmtDate(u.pro_until), text: "Pro · " + fmtDate(u.pro_until) }) : null,
+        u.role === "user" && u.pro ? h("span", { class: "rolechip pro", title: fmtTs(u.pro_until), text: "Pro · " + fmtTs(u.pro_until) }) : null,
         !u.approved ? h("span", { class: "rolechip warn", text: L("ad_pending") }) : null,
         u.blocked ? h("span", { class: "rolechip bad", text: L("ad_blocked") }) : null,
         h("span", { class: "num", title: L("ad_logins"), text: "⇥ " + u.logins }), h("span", { class: "num", title: L("ad_dl"), text: "⬇ " + u.downloads })),
       h("div", { class: "acts" }, btns));
   });
   $("#ad-list").replaceChildren(...(rows.length ? rows : [h("p", { class: "hint", text: L("ad_empty") })]));
+}
+function drawSms(d, sup) {
+  const box = $("#ad-sms"); box.classList.toggle("hidden", !sup || !d.sms);
+  if (!sup || !d.sms) return;
+  if (box.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return;   // nusxalash paytida qayta chizmaslik
+  const url = location.origin + "/api/pay/sms?key=" + d.sms.key;
+  const inp = h("input", { type: "text", readonly: "", value: url, "aria-label": L("sms_url") });
+  inp.addEventListener("focus", () => inp.select());
+  const rows = (d.sms.log || []).map(x => h("div", { class: "srow" },
+    h("span", { text: ago(x.created) }), h("span", { class: "st " + x.status, text: L("sms_" + x.status) + (x.email ? " · " + x.email : "") }),
+    h("span", { text: x.sender || "" }), h("span", { class: "tx", text: x.text })));
+  box.replaceChildren(h("h3", { text: L("sms_title") }), h("p", { class: "hint", text: L("sms_hint") }),
+    h("div", { class: "smsurl" }, inp,
+      h("button", { class: "btn small", type: "button", onclick: async () => { try { await navigator.clipboard.writeText(url); } catch (e) { inp.select(); document.execCommand("copy"); } toast(L("sms_copied")); } }, L("sms_copy")),
+      h("button", { class: "btn small dangerous", type: "button", onclick: async () => { if (!confirm(L("sms_reset_q"))) return; try { adminData = await postJSON("/api/admin/settings", { sms_reset: true }); drawAdmin(); } catch (e) { toast(e.message); } } }, L("sms_reset"))),
+    h("h3", { text: L("sms_log") }), ...(rows.length ? rows : [h("p", { class: "hint", text: L("sms_none") })]));
 }
 function drawRequests(d, sup) {
   const box = $("#ad-rq"), list = sup ? (d.requests || []) : [];
@@ -251,10 +282,10 @@ function drawBilling(d, sup) {
   const b = d.billing, act = document.activeElement, editing = $("#ad-bill").contains(act);
   if (!editing) {
     $("#bl-paywall").checked = b.paywall; $("#bl-zip").checked = b.zip_pro; $("#bl-free").value = b.free_daily;
-    $("#bl-pm").value = b.price_month; $("#bl-py").value = b.price_year; $("#bl-contact").value = b.pay_contact; $("#bl-note").value = b.pay_note;
+    $("#bl-card").value = b.pay_card || ""; $("#bl-pm").value = b.price_month; $("#bl-py").value = b.price_year; $("#bl-contact").value = b.pay_contact; $("#bl-note").value = b.pay_note;
   }
   const rows = (d.payments || []).map(p => h("div", { class: "prow" },
-    h("b", { text: fmtDate(p.created) }), h("span", { text: p.email }),
+    h("b", { text: fmtTs(p.created) }), h("span", { text: p.email }),
     h("span", { text: p.status === "paid" ? "+" + p.days + " · " + money(p.amount) + " " + L("pro_sum") : L("pay_revoked") }),
     h("small", { text: p.note || "" })));
   $("#ad-pay").replaceChildren(h("h3", { text: L("pay_hist") }), ...(rows.length ? rows : [h("p", { class: "hint", text: L("pay_none") })]));
@@ -263,7 +294,7 @@ async function saveBilling() {
   const n = id => parseInt($(id).value, 10) || 0;
   try {
     adminData = await postJSON("/api/admin/settings", { paywall: $("#bl-paywall").checked, zip_pro: $("#bl-zip").checked, free_daily: n("#bl-free"),
-      price_month: n("#bl-pm"), price_year: n("#bl-py"), pay_contact: $("#bl-contact").value.trim(), pay_note: $("#bl-note").value });
+      price_month: n("#bl-pm"), price_year: n("#bl-py"), pay_card: $("#bl-card").value, pay_contact: $("#bl-contact").value.trim(), pay_note: $("#bl-note").value });
     $("#bl-note").blur(); drawAdmin(); toast(L("bill_saved"));
   } catch (e) { toast(e.message); }
 }
